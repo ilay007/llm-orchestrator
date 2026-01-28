@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Orchestrator Chat</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; margin: 0; background:#0b1020; color:#e8eaf0; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 18px; }
+    .top { display:flex; gap:12px; align-items:center; justify-content:space-between; }
+    .badge { font-size:12px; opacity:.85; background:#141a33; padding:6px 10px; border-radius:999px; }
+    .btn { cursor:pointer; border:0; border-radius:10px; padding:10px 12px; background:#2b356b; color:#fff; }
+    .btn:disabled { opacity:.6; cursor:not-allowed; }
+    .panel { margin-top:14px; background:#101633; border:1px solid #232b57; border-radius:14px; overflow:hidden; }
+    .msgs { height: 64vh; overflow:auto; padding: 14px; display:flex; flex-direction:column; gap:10px; }
+    .msg { padding:10px 12px; border-radius:12px; white-space:pre-wrap; line-height:1.35; max-width: 78%; }
+    .user { align-self:flex-end; background:#2a3d8f; }
+    .ai { align-self:flex-start; background:#1b2348; border:1px solid #2a356b; }
+    .meta { font-size:12px; opacity:.75; margin-bottom:6px; }
+    .input { display:flex; gap:10px; padding: 12px; border-top: 1px solid #232b57; }
+    textarea { flex:1; resize:none; border-radius:12px; border:1px solid #232b57; background:#0d1330; color:#fff; padding:10px 12px; outline:none; }
+    select, input[type="number"] { border-radius:10px; border:1px solid #232b57; background:#0d1330; color:#fff; padding:8px 10px; outline:none; }
+    .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    .hint { font-size:12px; opacity:.7; margin-top:10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <div style="font-size:18px;font-weight:700;">Orchestrator Chat</div>
+        <div class="hint">Сессия хранится в localStorage. Сервер хранит историю по session_id.</div>
+      </div>
+      <div class="row">
+        <div class="badge" id="sidBadge">session_id: ...</div>
+        <button class="btn" id="newChatBtn">Новый диалог</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="msgs" id="msgs"></div>
+
+      <div class="input">
+        <div style="display:flex; flex-direction:column; gap:10px; min-width: 220px;">
+          <div>
+            <div class="meta">model</div>
+            <select id="model">
+              <option value="mistral">mistral</option>
+              <option value="qwen3-coder">qwen3-coder</option>
+              <option value="phi3">phi3</option>
+              <option value="ministral-3:8B">ministral-3:8B</option>
+            </select>
+          </div>
+          <div>
+            <div class="meta">temperature</div>
+            <input id="temp" type="number" min="0" max="2" step="0.1" value="0.6" />
+          </div>
+          <button class="btn" id="sendBtn">Отправить</button>
+        </div>
+
+        <textarea id="text" rows="4" placeholder="Напиши сообщение... (Enter — отправить, Shift+Enter — перенос)"></textarea>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const API_BASE = ""; // same origin (FastAPI раздаёт страницу)
+
+  function uuidv4() {
+    // нормальный UUID v4 без либ
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+      const r = crypto.getRandomValues(new Uint8Array(1))[0] & 15;
+      const v = c === "x" ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  function getSessionId() {
+    const key = "orchestrator_session_id";
+    let sid = localStorage.getItem(key);
+    if (!sid) {
+      sid = uuidv4();
+      localStorage.setItem(key, sid);
+    }
+    return sid;
+  }
+
+  function setSessionId(newSid) {
+    localStorage.setItem("orchestrator_session_id", newSid);
+  }
+
+  const sidBadge = document.getElementById("sidBadge");
+  const msgsEl = document.getElementById("msgs");
+  const textEl = document.getElementById("text");
+  const sendBtn = document.getElementById("sendBtn");
+  const newChatBtn = document.getElementById("newChatBtn");
+  const modelEl = document.getElementById("model");
+  const tempEl = document.getElementById("temp");
+
+  let sessionId = getSessionId();
+  sidBadge.textContent = `session_id: ${sessionId}`;
+
+  function addBubble(role, content) {
+    const div = document.createElement("div");
+    div.className = "msg " + (role === "user" ? "user" : "ai");
+    div.textContent = content;
+    msgsEl.appendChild(div);
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+
+  function clearUI() {
+    msgsEl.innerHTML = "";
+  }
+
+  async function loadHistory() {
+    clearUI();
+    try {
+      const r = await fetch(`${API_BASE}/history/${encodeURIComponent(sessionId)}`);
+      if (!r.ok) return;
+      const data = await r.json();
+      const messages = data.messages || [];
+      for (const m of messages) {
+        // твой /history возвращает type: "human"/"ai"/"system" (в зависимости от langchain)
+        if (m.type === "human") addBubble("user", m.content);
+        else if (m.type === "ai") addBubble("assistant", m.content);
+        // system можно не показывать
+      }
+    } catch (e) {
+      addBubble("assistant", "Не удалось загрузить историю. Проверь, что сервер запущен.");
+    }
+  }
+
+  async function sendMessage() {
+    const text = textEl.value.trim();
+    if (!text) return;
+
+    const model = modelEl.value;
+    const temperature = Number(tempEl.value ?? 0.6);
+
+    addBubble("user", text);
+    textEl.value = "";
+    sendBtn.disabled = true;
+
+    try {
+      const payload = {
+        session_id: sessionId,
+        messages: [{ role: "user", content: text }],
+        model,
+        temperature
+      };
+
+      const r = await fetch(`${API_BASE}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await r.json();
+      if (!r.ok) {
+        addBubble("assistant", `Ошибка: ${data.detail || r.statusText}`);
+        return;
+      }
+      addBubble("assistant", data.answer);
+    } catch (e) {
+      addBubble("assistant", "Ошибка сети. Проверь API и доступность Ollama.");
+    } finally {
+      sendBtn.disabled = false;
+      textEl.focus();
+    }
+  }
+
+  sendBtn.addEventListener("click", sendMessage);
+
+  textEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  newChatBtn.addEventListener("click", async () => {
+    sessionId = uuidv4();
+    setSessionId(sessionId);
+    sidBadge.textContent = `session_id: ${sessionId}`;
+    await loadHistory();
+    textEl.focus();
+  });
+
+  // init
+  loadHistory();
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+pydantic
+langchain
+langchain-ollama
+prometheus-client
+python-json-logger
+pydantic-settings
