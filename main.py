@@ -18,6 +18,7 @@ from langchain_ollama import ChatOllama
 
 app = FastAPI(title="LLM Orchestrator (Ollama)")
 
+os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 REGISTRY = CollectorRegistry(auto_describe=True)
@@ -173,10 +174,14 @@ def get_config():
     }
 
 
+
 @app.post("/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest, request: Request):
     history = STORE.get_history(req.session_id)
     new_msgs = to_lc_messages(req.messages)
+    
+
+
 
     llm = make_llm(req.model, req.temperature)
     prompt = [SystemMessage(content=SYSTEM_PROMPT)] + history + new_msgs
@@ -200,7 +205,24 @@ async def chat(req: ChatRequest, request: Request):
         })
 
     STORE.append_messages(req.session_id, new_msgs + [AIMessage(content=answer)])
-    return ChatResponse(session_id=req.session_id, answer=answer, used_model=req.model)
+    logger.info("chat_complete", extra={
+        "request_id": getattr(request.state, "request_id", None),
+        "session_id": req.session_id,
+        "input_len": len(new_msgs),
+        "output_len": len(answer),
+    })
+    try:
+        res = ChatResponse(session_id=req.session_id, answer=answer, used_model=req.model)
+        return res
+    except Exception as e:
+        logger.error("response_model_error", extra={
+            "request_id": getattr(request.state, "request_id", None),
+            "session_id": req.session_id,
+            "error": str(e),
+        })
+        raise HTTPException(status_code=500, detail="Internal Server Error")
+    
+
 
 
 @app.get("/history/{session_id}")
